@@ -4,6 +4,14 @@ A single-file CLI tool that turns any codebase into a compact, structured
 summary in one command. Built for AI coding agents (and humans) that need a
 fast, token-efficient overview of a project before starting work.
 
+## Why
+
+An agent starting work on an unfamiliar codebase must first gather context —
+typically dozens of file reads to learn what exists and how pieces connect.
+That orientation step is slow and token-expensive. `ctx` compresses it into
+one command: the file tree, imports, classes, and function signatures are
+usually enough to plan the work, and targeted reads can follow from there.
+
 ```
 py ctx.py <path> [--json] [--ext .py,.js] [--max-files 50] [--max-symbols 40]
 ```
