@@ -25,7 +25,9 @@ py ctx.py <path> [--json] [--ext .py,.js] [--max-files 50] [--max-symbols 40]
     type annotations, defaults, `*args`/`**kwargs`, and decorator kinds
     (`staticmethod`/`classmethod`/`property`)
   - **JS/TS, Rust, Go, C/C++, Java, Ruby, …** — heuristic regex extraction of
-    imports, classes/structs/interfaces, and functions
+    imports, classes/structs/interfaces (with method names), and functions.
+    Rust `impl` blocks and Go receiver methods are attributed to their
+    struct; Go import blocks are handled.
   - **All files** — `TODO` / `FIXME` / `HACK` / `XXX` markers with line numbers
 - **Two output modes:**
   - human/agent-readable text (default)
@@ -55,10 +57,31 @@ FILE: main.py [python]
   def main() @L422
 ```
 
+For non-Python languages, methods are listed by name (no signatures):
+
+```
+FILE: src/store.js [javascript]
+  imports: ./lib, react
+  class Store @L10
+    constructor()
+    items()
+    dispatch()
+  fn App() @L6
+  TODO L25: // TODO: wire up events
+
+FILE: go/user.go [go]
+  imports: fmt, math
+  class User @L8
+    Greet()
+  fn main() @L17
+```
+
 ## Notes & limitations
 
 - Python analysis is exact (uses `ast`); other languages are heuristic
-  (line-based regexes) — good enough for orientation, not a full parser.
+  (line-based regexes + brace balancing for class bodies) — good enough for
+  orientation, not a full parser. Method *names* are extracted for the
+  generic languages; signatures only for Python.
 - TODO detection is a word-boundary search over all lines, so it can
   occasionally match docstrings or string literals.
 - `--max-files` caps analysis to the first N files in sorted order

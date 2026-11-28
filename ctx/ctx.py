@@ -66,6 +66,7 @@ GENERIC = {
     "imports": [
         re.compile(r"^\s*import\s+.*?from\s+['\"]([^'\"]+)['\"]"),
         re.compile(r"^\s*import\s+['\"]([^'\"]+)['\"]"),
+        re.compile(r"^\s*import\s+([\w.]+)\s*;"),
         re.compile(r"^\s*use\s+([\w:]+)\s*;"),
         re.compile(r"^\s*#include\s*[<\"]([^>\"]+)[>\"]"),
     ],
@@ -77,7 +78,8 @@ GENERIC = {
         re.compile(r"^\s*def\s+(\w+)"),
     ],
     "classes": [
-        re.compile(r"^\s*(?:export\s+)?(?:abstract\s+)?class\s+(\w+)"),
+        re.compile(r"^\s*(?:export\s+)?(?:public\s+)?(?:abstract\s+)?"
+                   r"(?:final\s+)?class\s+(\w+)"),
         re.compile(r"^\s*(?:pub\s+)?(?:struct|enum|trait)\s+(\w+)"),
         re.compile(r"^\s*type\s+(\w+)\s+(?:struct|interface)"),
         re.compile(r"^\s*(?:export\s+)?interface\s+(\w+)"),
@@ -89,6 +91,51 @@ def _first_line(doc: Optional[str]) -> Optional[str]:
     if not doc:
         return None
     return " ".join(doc.split())[:100]
+
+
+# Method detection inside class bodies (generic languages).
+_METHOD_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|static|final|override|abstract"
+    r"|async|get|set|export|default|readonly|pub|fn)\s+)*"
+    r"(?:[\w<>\[\]]+\s+)?(\w+)\s*\(")
+_NOT_METHOD = {"if", "for", "while", "switch", "return", "else", "catch",
+               "do", "try", "throw", "new", "sizeof", "assert", "super",
+               "case", "break", "continue", "yield", "await"}
+_GO_IMPORT_OPEN_RE = re.compile(r"^\s*import\s*\($")
+_GO_IMPORT_ITEM_RE = re.compile(r"^\s*[\"']([^\"']+)[\"']")
+_GO_RECV_RE = re.compile(r"^\s*func\s+\(\w+\s+\*?(\w+)\)\s+(\w+)\s*\(")
+_IMPL_RE = re.compile(r"^\s*impl\s+(\w+)\s*\{")
+
+
+def _class_methods(lines: List[str], start: int) -> List[dict]:
+    """Heuristic: collect method names from the brace-balanced class body."""
+    methods: List[dict] = []
+    seen = set()
+    depth = 0
+    for j in range(start, len(lines)):
+        line = lines[j]
+        depth += line.count("{") - line.count("}")
+        if depth > 0:
+            first = re.match(r"\s*(\w+)", line)
+            m = _METHOD_RE.match(line)
+            if m and first and first.group(1) not in _NOT_METHOD:
+                name = m.group(1)
+                if name not in seen:
+                    seen.add(name)
+                    methods.append({"name": name, "line": j + 1})
+        else:
+            break
+    return methods
+
+
+def _add_methods(cls: dict, new: List[dict]) -> List[str]:
+    have = {m["name"] for m in cls["methods"]}
+    added = []
+    for m in new:
+        if m["name"] not in have:
+            cls["methods"].append(m)
+            added.append(m["name"])
+    return added
 
 
 def _sig(node) -> str:
@@ -207,7 +254,21 @@ def analyze_generic(src: str) -> dict:
     """Regex-based analysis for other languages (heuristic)."""
     info: dict = {"imports": [], "classes": [], "functions": [], "todos": []}
     seen_imp, seen_cls, seen_fn = set(), set(), set()
-    for i, line in enumerate(src.splitlines(), 1):
+    lines = src.splitlines()
+    in_go_imports = False
+    for i, line in enumerate(lines, 1):
+        if _GO_IMPORT_OPEN_RE.match(line):
+            in_go_imports = True
+            continue
+        if in_go_imports:
+            if line.strip() == ")":
+                in_go_imports = False
+            else:
+                m = _GO_IMPORT_ITEM_RE.match(line)
+                if m and m.group(1) not in seen_imp:
+                    seen_imp.add(m.group(1))
+                    info["imports"].append(m.group(1))
+            continue
         for key, seen in (("imports", seen_imp), ("functions", seen_fn),
                           ("classes", seen_cls)):
             for pat in GENERIC[key]:
@@ -225,6 +286,30 @@ def analyze_generic(src: str) -> dict:
         if m:
             info["todos"].append({"line": i, "tag": m.group(1),
                                   "text": " ".join(line.split())[:80]})
+    for cls in info["classes"]:
+        cls["methods"] = _class_methods(lines, cls["line"] - 1)
+    # Rust: attribute impl-block methods to the matching struct/enum/trait.
+    attributed = set()
+    for i, line in enumerate(lines):
+        m = _IMPL_RE.match(line)
+        if m:
+            target = next((c for c in info["classes"]
+                           if c["name"] == m.group(1)), None)
+            if target:
+                attributed.update(_add_methods(target,
+                                               _class_methods(lines, i)))
+    # Go: attribute receiver methods, e.g. func (u *User) Greet() {...}
+    for i, line in enumerate(lines):
+        m = _GO_RECV_RE.match(line)
+        if m:
+            target = next((c for c in info["classes"]
+                           if c["name"] == m.group(1)), None)
+            if target:
+                attributed.update(_add_methods(
+                    target, [{"name": m.group(2), "line": i + 1}]))
+    # Don't repeat attributed methods in the top-level function list.
+    info["functions"] = [f for f in info["functions"]
+                         if f["name"] not in attributed]
     return info
 
 
@@ -322,7 +407,8 @@ def render_text(rep: dict, max_symbols: int = 40) -> str:
                 if syms >= max_symbols:
                     break
                 kind = f" [{m['kind']}]" if m.get("kind") else ""
-                L.append(f"    {m['sig']}{kind}")
+                sig = m.get("sig") or f"{m['name']}()"
+                L.append(f"    {sig}{kind}")
                 syms += 1
         for fn in f.get("functions", []):
             if syms >= max_symbols:
